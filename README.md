@@ -74,9 +74,12 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
-## 🔑 OpenAI API key configuration (AI Assistant)
+## 🔑 AI Assistant API key configuration
 
-The chatbot reads its key from the environment — **never from code**.
+The chatbot reads its key from the environment — **never from code**. Two
+providers are supported; configure whichever you have:
+
+### Option A — OpenAI
 
 1. Copy the example file:
 
@@ -94,10 +97,29 @@ The chatbot reads its key from the environment — **never from code**.
    OPENAI_MODEL=gpt-4o-mini   # optional, this is the default
    ```
 
-3. `.env` is gitignored. Never commit it, and never paste a key into the UI or source files.
+### Option B — Google Gemini (Google AI Studio)
+
+1. Get a key at https://aistudio.google.com/apikey
+2. Edit `.env`:
+
+   ```env
+   GEMINI_API_KEY=your-key-here
+   GEMINI_MODEL=gemini-3-flash-preview   # optional, this is the default
+   AI_PROVIDER=gemini                    # optional — auto-detected from the key
+   ```
+
+Notes:
+
+- `.env` is gitignored. Never commit it, and never paste a key into the UI or source files.
+- Free-tier Gemini keys allow roughly 20 requests per minute per model; if you
+  hit a rate limit, wait a moment and ask again (the chat shows a friendly notice).
+- `AI_PROVIDER` forces a provider when both keys are present; otherwise the
+  first configured key wins (OpenAI preferred).
+- If Google retires a model name, the chat says so and names the replacement —
+  update `GEMINI_MODEL` in `.env`.
 
 Without a key the rest of the app works normally; the assistant shows a friendly
-"OPENAI_API_KEY is not set" message in chat and a warning pill on the page.
+"no AI key configured" message in chat and a warning pill on the page.
 
 ## 🚀 Run the application
 
@@ -142,11 +164,14 @@ is stored per signed-in user and cleared on logout.
 - `src/ai_tools.py` — a **read-only, user-scoped query layer**. Every query is
   parameterised SQL run on a SQLite connection opened with `mode=ro`, always
   filtered by the authenticated user's ID. No SQL is ever built from model input.
-- `src/ai_assistant.py` — OpenAI integration. The model receives a **verified
-  data snapshot** (fetched by Python from your database) in the system prompt
-  and can call a fixed **whitelist of 12 read-only tools**
-  (`stock_summary`, `today_sales`, `top_products`, …). Unknown tool names are
-  rejected. The API key is read only from `OPENAI_API_KEY`.
+- `src/ai_assistant.py` — OpenAI **and** Google Gemini integration (Gemini runs
+  through Google's OpenAI-compatible endpoint, so both share one tool loop).
+  The model receives a **verified data snapshot** (fetched by Python from your
+  database) in the system prompt and can call a fixed **whitelist of 12
+  read-only tools** (`stock_summary`, `today_sales`, `top_products`, …).
+  Unknown tool names are rejected; Gemini tool-round-trip signatures are
+  echoed back automatically; transient 5xx/timeouts retry with backoff.
+  Keys are read only from `OPENAI_API_KEY` / `GEMINI_API_KEY`.
 - `src/ui.py → render_assistant()` — the chat UI: dark navy / violet theme,
   message bubbles, avatars, suggested chips, spinner, clear button.
 - Failures are translated into friendly messages: missing key, connection
@@ -192,11 +217,12 @@ clear chat). GitHub Actions runs the same suite on every push.
 
 | Symptom | Fix |
 |---|---|
-| "OPENAI_API_KEY is not set" in chat | Create `.env` from `.env.example`, add your key, restart Streamlit. |
-| "Could not reach OpenAI" | Check your internet connection / proxy, then retry. |
-| "OpenAI rate limit reached" | Wait a moment, or check your OpenAI usage and billing. |
-| "OpenAI rejected the API key" | Verify the key at platform.openai.com; restart after fixing `.env`. |
-| "OPENAI_MODEL names a model…" error | Set `OPENAI_MODEL` to a model your account can use (e.g. `gpt-4o-mini`). |
+| "No AI key configured" in chat | Create `.env` from `.env.example`, add `OPENAI_API_KEY` or `GEMINI_API_KEY`, restart Streamlit. |
+| "Could not reach Gemini/OpenAI" | Check your internet connection / proxy, then retry. |
+| "rate limit reached or out of quota" | Wait a moment (free-tier Gemini allows ~20 requests/min per model), then retry. |
+| "provider is under heavy load" | Transient server error — the app already retried; ask again shortly. |
+| "OPENAI_API_KEY … rejected" | Verify the key at platform.openai.com; restart after fixing `.env`. |
+| "configured AI model isn't available" | Update `GEMINI_MODEL` / `OPENAI_MODEL` in `.env` — the message names Google's replacement model. |
 | Chat answer looks stale after big edits | Numbers are read live from SQLite; ask again — nothing is cached. |
 | Port already in use | `python -m streamlit run app.py --server.port 8502` |
 

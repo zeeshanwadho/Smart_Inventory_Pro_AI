@@ -13,8 +13,12 @@ from src import database
 
 @pytest.fixture()
 def app(tmp_path, monkeypatch):
-    # Keep the integration run off the real inventory.db.
+    # Keep the integration run off the real inventory.db and off any real
+    # AI key loaded from .env — this suite must never hit the network.
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "ui.db")
+    for var in ("OPENAI_API_KEY", "OPENAI_MODEL", "GEMINI_API_KEY",
+                "GEMINI_MODEL", "AI_PROVIDER"):
+        monkeypatch.delenv(var, raising=False)
     at = AppTest.from_file(Path(__file__).resolve().parent.parent / "app.py", default_timeout=60)
     at.run()
     assert not at.exception, f"app crashed at startup: {at.exception}"
@@ -42,15 +46,14 @@ def test_login_and_navigation_still_work(app):
         assert not at.exception, f"{page} crashed: {at.exception}"
 
 
-def test_assistant_page_renders_and_suggested_question_degrades_friendly(app, monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+def test_assistant_page_renders_and_suggested_question_degrades_friendly(app):
     at = login(app)
     at.radio[0].set_value("AI Assistant")
     at.run()
     assert not at.exception, f"assistant page crashed: {at.exception}"
     joined = "\n".join(str(m.value) for m in at.markdown)
     assert "AI Inventory Assistant" in joined
-    assert "OPENAI_API_KEY NOT SET" in joined
+    assert "NO AI KEY SET" in joined
     assert "SUGGESTED QUESTIONS" in joined
 
     # Fire a suggested question with no API key: friendly error bubble, no crash.
@@ -58,7 +61,7 @@ def test_assistant_page_renders_and_suggested_question_degrades_friendly(app, mo
     at.run()
     assert not at.exception, f"chat crashed: {at.exception}"
     joined = "\n".join(str(m.value) for m in at.markdown)
-    assert "OPENAI_API_KEY is not set" in joined
+    assert "No AI key configured" in joined
 
     # The user's question is kept in history.
     assert "Which products are low in stock?" in joined

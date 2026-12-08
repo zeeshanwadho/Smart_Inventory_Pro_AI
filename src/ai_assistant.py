@@ -2,9 +2,10 @@
 """OpenAI integration for the Smart Inventory Pro AI Assistant.
 
 Architecture (secure by construction):
-- The API key is read from the ``OPENAI_API_KEY`` environment variable only
-  (``.env`` is loaded via python-dotenv). Nothing is ever hard-coded or sent
-  to the frontend; the UI only sees whether a key exists.
+- The API key is read from the environment only: ``OPENAI_API_KEY`` (OpenAI)
+  or ``GEMINI_API_KEY`` (Google Gemini through its OpenAI-compatible endpoint),
+  selected via ``AI_PROVIDER`` or auto-detected. Nothing is ever hard-coded or
+  sent to the frontend; the UI only sees whether a key exists.
 - The model never writes SQL. It calls a fixed whitelist of read-only tools
   implemented in :mod:`src.ai_tools`, each scoped to the authenticated user.
 - A verified data snapshot (fetched from the database by Python) is embedded
@@ -14,6 +15,7 @@ Architecture (secure by construction):
 """
 import json
 import os
+import time
 
 from src import ai_tools
 from src.ai_tools import ToolError
@@ -26,10 +28,14 @@ except ImportError:  # pragma: no cover
     pass
 
 DEFAULT_MODEL = "gpt-4o-mini"
+DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"   # verified live with the tool loop
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 MAX_QUESTION_CHARS = 2000
 MAX_HISTORY_MESSAGES = 12      # prior turns passed back for context
 MAX_TOOL_ROUNDS = 6            # tool-call loop safety cap
-REQUEST_TIMEOUT_SECONDS = 30.0
+REQUEST_TIMEOUT_SECONDS = 60.0   # Gemini thinking models can exceed 30s per round
+TRANSIENT_RETRIES = 2             # extra attempts on 5xx / timeouts / dropped connections
+RETRY_BACKOFF_SECONDS = (2, 5)    # pause before the 1st and 2nd retry
 
 
 # --------------------------------------------------------------------------- #
@@ -60,18 +66,54 @@ def get_api_key():
     return (os.environ.get("OPENAI_API_KEY") or "").strip() or None
 
 
+def get_gemini_key():
+    return (os.environ.get("GEMINI_API_KEY") or "").strip() or None
+
+
+def get_provider():
+    """Which AI backend to use: explicit AI_PROVIDER wins, otherwise the
+    first configured key decides (OpenAI preferred, Gemini as alternative)."""
+    explicit = (os.environ.get("AI_PROVIDER") or "").strip().lower()
+    if explicit in ("openai", "gemini"):
+        return explicit
+    if get_api_key():
+        return "openai"
+    if get_gemini_key():
+        return "gemini"
+    return "openai"
+
+
 def get_model():
+    """Model for the active provider — each provider has its own override var."""
+    if get_provider() == "gemini":
+        return (os.environ.get("GEMINI_MODEL") or "").strip() or DEFAULT_GEMINI_MODEL
     return (os.environ.get("OPENAI_MODEL") or "").strip() or DEFAULT_MODEL
 
 
 def has_api_key():
-    return get_api_key() is not None
+    return bool(get_api_key() or get_gemini_key())
 
 
 def _client(api_key=None):
     from openai import OpenAI  # imported lazily so tests can run without the SDK
 
-    return OpenAI(api_key=api_key or get_api_key(), timeout=REQUEST_TIMEOUT_SECONDS)
+    if get_provider() == "gemini":
+        # Google's OpenAI-compatible endpoint: same SDK, same tool-calling loop.
+        key = api_key or get_gemini_key()
+        if not key:
+            raise MissingAPIKeyError(
+                "GEMINI_API_KEY is not set. Copy .env.example to .env, add your "
+                "Google AI Studio key, and restart the app."
+            )
+        return OpenAI(api_key=key, base_url=GEMINI_BASE_URL,
+                      timeout=REQUEST_TIMEOUT_SECONDS)
+    key = api_key or get_api_key()
+    if not key:
+        raise MissingAPIKeyError(
+            "OPENAI_API_KEY is not set. Copy .env.example to .env, add your key, "
+            "and restart the app."
+        )
+    return OpenAI(api_key=key, timeout=REQUEST_TIMEOUT_SECONDS)
 
 
 # --------------------------------------------------------------------------- #
@@ -177,12 +219,19 @@ def _trim_history(history):
 
 
 def _assistant_message_payload(message):
-    """Normalise an SDK (or fake) assistant message into a plain dict."""
+    """Normalise an SDK (or fake) assistant message into a plain dict.
+
+    Any provider-specific extras on the tool calls (Gemini's
+    ``extra_content.google.thought_signature``) are echoed back verbatim —
+    Gemini 3.x rejects a tool round-trip whose signature is missing, while
+    OpenAI responses carry no such field, so its payload is unchanged.
+    """
     payload = {"role": "assistant", "content": message.content or ""}
     tool_calls = getattr(message, "tool_calls", None)
     if tool_calls:
-        payload["tool_calls"] = [
-            {
+        calls = []
+        for tc in tool_calls:
+            call = {
                 "id": tc.id,
                 "type": "function",
                 "function": {
@@ -190,8 +239,11 @@ def _assistant_message_payload(message):
                     "arguments": tc.function.arguments or "{}",
                 },
             }
-            for tc in tool_calls
-        ]
+            extra = getattr(tc, "extra_content", None)
+            if extra:
+                call["extra_content"] = extra
+            calls.append(call)
+        payload["tool_calls"] = calls
     return payload
 
 
@@ -213,6 +265,25 @@ def _execute_tool_call(tool_call, user_id):
         return ai_tools.dump({"error": f"Tool '{name}' failed: {exc}"})
 
 
+def _is_transient(exc):
+    """5xx, timeouts and dropped connections are worth retrying; 4xx and 429 are not."""
+    import openai
+
+    return isinstance(exc, (openai.InternalServerError, openai.APIConnectionError))
+
+
+def _create_with_retry(client, **kwargs):
+    """One create call with bounded retries on transient provider failures."""
+    for attempt in range(1 + TRANSIENT_RETRIES):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            if _is_transient(exc) and attempt < TRANSIENT_RETRIES:
+                time.sleep(RETRY_BACKOFF_SECONDS[min(attempt, len(RETRY_BACKOFF_SECONDS) - 1)])
+                continue
+            raise
+
+
 def _friendly(exc):
     """Translate an SDK exception into an AssistantError with a UI-safe message."""
     import openai
@@ -222,18 +293,41 @@ def _friendly(exc):
             "OpenAI rejected the API key. Check OPENAI_API_KEY in your .env file."
         ) from exc
     if isinstance(exc, openai.RateLimitError):
+        provider = "Gemini" if get_provider() == "gemini" else "OpenAI"
         raise RateLimitedError(
-            "OpenAI rate limit reached or your account is out of quota. "
-            "Wait a moment and try again, or check your OpenAI billing."
+            f"{provider} rate limit reached or your account is out of quota. "
+            f"Wait a moment and try again, or check your {provider} usage and billing."
         ) from exc
     if isinstance(exc, openai.APIConnectionError):
+        provider = "Gemini" if get_provider() == "gemini" else "OpenAI"
         raise ConnectionFailedError(
-            "Could not reach OpenAI. Check your internet connection and try again."
+            f"Could not reach {provider}. Check your internet connection and try again."
+        ) from exc
+    if isinstance(exc, openai.NotFoundError):
+        # Google/OpenAI answer 404 when a model name is retired or unknown, and
+        # the upstream message names the replacement — worth showing verbatim.
+        detail = ""
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            err = body.get("error", body)
+            detail = err.get("message", "") if isinstance(err, dict) else str(err)
+        elif isinstance(body, list) and body and isinstance(body[0], dict):
+            detail = body[0].get("error", {}).get("message", "")
+        raise AssistantError(
+            "The configured AI model isn't available for this key. "
+            "Update GEMINI_MODEL or OPENAI_MODEL in .env to a model your "
+            "account supports."
+            + (f" Upstream said: {detail}" if detail else "")
         ) from exc
     if isinstance(exc, openai.BadRequestError):
         raise AssistantError(
-            "OpenAI rejected the request. Check that OPENAI_MODEL names a model "
-            "your account can use."
+            "The AI provider rejected the request. Check that GEMINI_MODEL or "
+            "OPENAI_MODEL in .env names a model your account can use."
+        ) from exc
+    if isinstance(exc, openai.InternalServerError):
+        raise AssistantError(
+            "The AI provider is under heavy load right now (server error). "
+            "Please try again in a moment."
         ) from exc
     raise AssistantError(
         f"The assistant hit an unexpected error: {exc.__class__.__name__}. "
@@ -253,11 +347,10 @@ def ask(user_id, question, history=None, client=None):
     created from the environment.
     """
     text = validate_question(question)
-    key = get_api_key()
-    if client is None and not key:
+    if client is None and not has_api_key():
         raise MissingAPIKeyError(
-            "OPENAI_API_KEY is not set. Copy .env.example to .env, add your key, "
-            "and restart the app."
+            "No AI key configured. Copy .env.example to .env, add "
+            "OPENAI_API_KEY or GEMINI_API_KEY, and restart the app."
         )
 
     messages = [{"role": "system", "content": build_system_prompt(user_id)}]
@@ -265,11 +358,12 @@ def ask(user_id, question, history=None, client=None):
     messages.append({"role": "user", "content": text})
 
     if client is None:
-        client = _client(key)
+        client = _client()
 
     for _ in range(MAX_TOOL_ROUNDS):
         try:
-            response = client.chat.completions.create(
+            response = _create_with_retry(
+                client,
                 model=get_model(),
                 messages=messages,
                 tools=TOOL_SCHEMAS,

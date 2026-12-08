@@ -365,12 +365,13 @@ def render_assistant(user):
     with info_col:
         if ai_assistant.has_api_key():
             st.markdown(
-                f'<span class="chat-status">● ONLINE &nbsp;·&nbsp; MODEL {html.escape(ai_assistant.get_model())}</span>',
+                f'<span class="chat-status">● ONLINE &nbsp;·&nbsp; {html.escape(ai_assistant.get_provider().upper())}'
+                f' &nbsp;·&nbsp; {html.escape(ai_assistant.get_model())}</span>',
                 unsafe_allow_html=True,
             )
         else:
             st.markdown(
-                '<span class="chat-status off">○ OPENAI_API_KEY NOT SET &nbsp;·&nbsp; ADD IT TO .env</span>',
+                '<span class="chat-status off">○ NO AI KEY SET &nbsp;·&nbsp; ADD OPENAI_API_KEY OR GEMINI_API_KEY TO .env</span>',
                 unsafe_allow_html=True,
             )
     with action_col:
