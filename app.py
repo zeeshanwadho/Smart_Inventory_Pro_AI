@@ -1,4 +1,8 @@
 import streamlit as st
+from src.cloud_secrets import load_cloud_secrets as _load_cloud_secrets
+
+_load_cloud_secrets()   # cloud keys must reach os.environ before auth/assistant import
+
 from src.auth import login_user, register_user, issue_token, verify_token
 from src.database import init_db, seed_demo_data
 from src.ui import render_dashboard, render_products, render_suppliers, render_transactions, render_reports, render_assistant

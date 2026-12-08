@@ -226,6 +226,42 @@ clear chat). GitHub Actions runs the same suite on every push.
 | Chat answer looks stale after big edits | Numbers are read live from SQLite; ask again — nothing is cached. |
 | Port already in use | `python -m streamlit run app.py --server.port 8502` |
 
+## ☁️ Deployment (Streamlit Community Cloud)
+
+The repo is deploy-ready: `zeeshanwadho/Smart_Inventory_Pro_AI`, branch `main`,
+entry point `app.py`, and CI green. Keys arrive via Streamlit's secret store
+(`src/cloud_secrets.py` loads them into the environment before the assistant
+starts), so nothing secret lives in the repo.
+
+1. Go to https://share.streamlit.io and sign in with GitHub.
+2. **Create app** → repository `zeeshanwadho/Smart_Inventory_Pro_AI`,
+   branch `main`, Main file path `app.py` → **Deploy**.
+3. Open **Settings → Secrets** and paste (then Save):
+
+   ```toml
+   GEMINI_API_KEY = "your-gemini-key"
+   GEMINI_MODEL = "gemini-3-flash-preview"
+   AI_PROVIDER = "gemini"
+   SIP_JWT_SECRET = "a-long-random-string-just-for-this-deployment"
+   ```
+
+   (OpenAI works the same way: `OPENAI_API_KEY` / `OPENAI_MODEL` instead.)
+
+4. Wait for the boot, then open the app URL and sign in.
+
+**Deployment caveats (know before you demo):**
+
+- **SQLite is ephemeral on Streamlit Cloud** — the project directory resets on
+  every redeployploy/restart, so the demo seed returns and locally entered rows can
+  vanish. Fine for demos; for durable data use a hosted Postgres/SQLite service
+  and point `src/database.py` at it.
+- The seeded logins (`admin` / `Admin123!`) are public once deployed — change
+  them or disable registration before sharing the URL widely.
+- Free-tier Gemini keys allow ~20 requests/minute; the chat shows a friendly
+  notice if you hit it.
+- Local/network run instead? `python -m streamlit run app.py` serves on
+  `http://<your-ip>:8501` for anyone on your LAN (Server section of the README).
+
 ## 👨‍💻 Developer
 
 Smart Inventory Pro

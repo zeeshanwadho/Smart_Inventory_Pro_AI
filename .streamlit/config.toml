@@ -1,0 +1,11 @@
+# language: TOML, file: .streamlit/config.toml, target: Streamlit Community Cloud + local runs
+# Production/server behaviour for deployed runs. Local dev behaves the same;
+# the dashboard theme lives in app.py's CSS, not in the [theme] block.
+
+[server]
+headless = true              # never try to open a browser on the host
+enableCORS = false           # Streamlit Cloud terminates CORS itself
+enableXsrfProtection = true  # keep XSRF on for public deployments
+
+[browser]
+gatherUsageStats = false     # no telemetry from the deployed app
