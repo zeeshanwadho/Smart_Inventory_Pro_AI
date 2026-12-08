@@ -9,3 +9,5 @@ inventory_backup.db
 .env
 .env.local
 *.zip
+tunnel_url.txt
+serveo_tunnel.log
