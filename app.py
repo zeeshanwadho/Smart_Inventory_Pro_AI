@@ -1,7 +1,7 @@
 import streamlit as st
 from src.auth import login_user, register_user, issue_token, verify_token
 from src.database import init_db, seed_demo_data
-from src.ui import render_dashboard, render_products, render_suppliers, render_transactions, render_reports
+from src.ui import render_dashboard, render_products, render_suppliers, render_transactions, render_reports, render_assistant
 
 st.set_page_config(page_title="Smart Inventory Pro", page_icon="📦", layout="wide", initial_sidebar_state="expanded")
 
@@ -90,6 +90,8 @@ if "jwt" not in st.session_state:
 def logout():
     st.session_state.user = None
     st.session_state.jwt = None
+    # Conversation history is per-user and must not survive a logout.
+    st.session_state.chat_histories = {}
     st.rerun()
 
 
@@ -144,8 +146,8 @@ with st.sidebar:
     st.caption("YOUR INVENTORY WORKSPACE")
     st.markdown("---")
     st.markdown(f"**{user['username']}**  \n<small style='color:#8998b5'>Signed in · Local workspace</small>", unsafe_allow_html=True)
-    page = st.radio("NAVIGATION", ["Overview", "Products", "Suppliers", "Purchases & Sales", "Reports"], label_visibility="collapsed",
-                    format_func=lambda x: {"Overview":"◫   Overview", "Products":"▦   Products", "Suppliers":"♧   Suppliers", "Purchases & Sales":"⇄   Purchases & Sales", "Reports":"▤   Reports"}[x])
+    page = st.radio("NAVIGATION", ["Overview", "Products", "Suppliers", "Purchases & Sales", "Reports", "AI Assistant"], label_visibility="collapsed",
+                    format_func=lambda x: {"Overview":"◫   Overview", "Products":"▦   Products", "Suppliers":"♧   Suppliers", "Purchases & Sales":"⇄   Purchases & Sales", "Reports":"▤   Reports", "AI Assistant":"✦   AI Assistant"}[x])
     st.markdown("---")
     st.caption("LOCAL MODE  ·  SQLITE DATABASE")
     if st.button("↪  Log out", use_container_width=True):
@@ -161,3 +163,5 @@ elif page == "Purchases & Sales":
     render_transactions(user)
 elif page == "Reports":
     render_reports(user)
+elif page == "AI Assistant":
+    render_assistant(user)

@@ -1,7 +1,10 @@
+import html
+
 import streamlit as st
 import pandas as pd
 import plotly.express as px
 from src.inventory import *
+from src import ai_assistant
 
 ACCENT = "#7C5CFC"
 
@@ -267,3 +270,144 @@ def render_reports(user):
         st.caption("Rule: replenish toward twice the configured minimum stock level.")
     else:
         st.markdown('<div class="empty-state success-state">✓ &nbsp; No replenishment required right now.</div>', unsafe_allow_html=True)
+
+
+# --------------------------------------------------------------------------- #
+# AI Assistant chat
+# --------------------------------------------------------------------------- #
+
+CHAT_CSS = """
+<style>
+.chat-status { display:inline-flex; align-items:center; gap:8px; padding:7px 14px; border-radius:999px;
+  font-size:.74rem; font-weight:700; letter-spacing:.05em; border:1px solid rgba(139,117,255,.35);
+  background:rgba(139,117,255,.12); color:#c3b6ff; }
+.chat-status.off { border-color:rgba(245,185,95,.4); background:rgba(245,185,95,.1); color:#f5c98a; }
+.chat-log { padding:.4rem .1rem 0; }
+.chat-row { display:flex; gap:12px; align-items:flex-start; margin:15px 0; animation:chatIn .22s ease; }
+@keyframes chatIn { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+.chat-row.user { flex-direction:row-reverse; }
+.chat-avatar { flex:0 0 36px; width:36px; height:36px; border-radius:12px; display:grid; place-items:center;
+  font-family:'Space Grotesk',sans-serif; font-weight:700; font-size:.95rem; }
+.chat-avatar.ai { background:linear-gradient(135deg,#765cf0,#a18cff); color:#fff; box-shadow:0 6px 18px rgba(118,92,240,.35); }
+.chat-avatar.usr { background:#1d2742; color:#c9d3ea; border:1px solid rgba(148,163,184,.22); }
+.chat-bubble { max-width:78%; padding:13px 17px; border-radius:16px; font-size:.93rem; line-height:1.6;
+  color:#e6ebfa; border:1px solid rgba(148,163,184,.14); word-wrap:break-word; overflow-wrap:anywhere; }
+.chat-bubble.ai { background:linear-gradient(145deg,rgba(25,36,61,.96),rgba(17,26,45,.96)); border-top-left-radius:6px; }
+.chat-bubble.user { background:linear-gradient(120deg,#765cf0,#947cff); color:#fff; border:0; border-top-right-radius:6px;
+  box-shadow:0 8px 22px rgba(118,92,240,.28); }
+.chat-bubble.err { background:rgba(64,45,20,.55); border-color:rgba(245,185,95,.45); color:#ffdca8; }
+.chat-label { font-size:.66rem; font-weight:800; letter-spacing:.12em; text-transform:uppercase; color:#8492ae;
+  margin:0 4px 16px; }
+.chat-welcome { padding:22px 24px; border-radius:18px; border:1px solid rgba(139,117,255,.3);
+  background:linear-gradient(120deg,rgba(30,40,70,.9),rgba(20,28,50,.75)); color:#dfe6fb; font-size:.95rem; line-height:1.65; }
+.chat-welcome b { color:#c3b6ff; font-family:'Space Grotesk',sans-serif; }
+.chat-chips-label { font-size:.7rem; font-weight:800; letter-spacing:.13em; color:#8492ae; margin:1.1rem 0 .35rem; }
+.chat-chips .stButton > button { min-height:38px; font-size:.8rem; white-space:normal; height:auto; }
+</style>
+"""
+
+SUGGESTED_QUESTIONS = [
+    ("Inventory Overview", "Give me a complete inventory performance summary."),
+    ("Low Stock Products", "Which products are low in stock?"),
+    ("Today's Sales", "Give me today's sales summary."),
+    ("Best Selling Products", "Which products have the highest sales?"),
+    ("Stock Recommendations", "Show me products that need restocking."),
+]
+
+
+def _chat_bubble(role, text, error=False, avatar=""):
+    """Render one chat message as themed HTML (content is escaped)."""
+    body = html.escape(str(text)).replace("\n", "<br>")
+    bubble_cls = "chat-bubble err" if error else f"chat-bubble {'user' if role == 'user' else 'ai'}"
+    row_cls = "chat-row user" if role == "user" else "chat-row"
+    avatar_cls = "usr" if role == "user" else "ai"
+    avatar_html = html.escape(str(avatar)) if avatar else ("U" if role == "user" else "✦")
+    label = "You" if role == "user" else "AI Assistant"
+    return f'''<div class="{row_cls}">
+    <div class="chat-avatar {avatar_cls}">{avatar_html}</div>
+    <div><div class="chat-label">{label}</div><div class="{bubble_cls}">{body}</div></div></div>'''
+
+
+def _respond(user_id, question):
+    """Append the user's question, call the assistant, store the reply."""
+    history = st.session_state.chat_histories[user_id]
+    history.append({"role": "user", "content": question})
+    with st.spinner("Checking your inventory…"):
+        try:
+            reply = ai_assistant.ask(user_id, question, history=history[:-1])
+            history.append({"role": "assistant", "content": reply})
+        except ai_assistant.AssistantError as exc:
+            history.append({"role": "assistant", "content": str(exc), "error": True})
+        except Exception:
+            history.append({
+                "role": "assistant",
+                "content": "Something went wrong while processing your question. Please try again.",
+                "error": True,
+            })
+
+
+def render_assistant(user):
+    uid = user["id"]
+    page_header(
+        "ASSISTANT / AI CHAT",
+        "AI Inventory Assistant",
+        "Ask anything about your stock, sales, purchases or suppliers — every answer is calculated from your own records.",
+        "✦",
+    )
+    st.markdown(CHAT_CSS, unsafe_allow_html=True)
+
+    if "chat_histories" not in st.session_state:
+        st.session_state.chat_histories = {}
+    history = st.session_state.chat_histories.setdefault(uid, [])
+
+    # Status strip: shows whether the assistant is configured, plus clear-chat.
+    info_col, action_col = st.columns([4, 1])
+    with info_col:
+        if ai_assistant.has_api_key():
+            st.markdown(
+                f'<span class="chat-status">● ONLINE &nbsp;·&nbsp; MODEL {html.escape(ai_assistant.get_model())}</span>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                '<span class="chat-status off">○ OPENAI_API_KEY NOT SET &nbsp;·&nbsp; ADD IT TO .env</span>',
+                unsafe_allow_html=True,
+            )
+    with action_col:
+        if st.button("🧹  Clear conversation", use_container_width=True, disabled=not history):
+            st.session_state.chat_histories[uid] = []
+            st.rerun()
+
+    st.markdown("<div class='chat-log'></div>", unsafe_allow_html=True)
+
+    if not history:
+        st.markdown(
+            '''<div class="chat-welcome"><b>👋 Welcome, {name}.</b><br>
+            I read your live inventory database, so every number I give you is real —
+            no estimates. Ask me about stock levels, sales, purchases, suppliers or
+            restocking, or tap a suggested question below.</div>'''.format(
+                name=html.escape(str(user["username"]))
+            ),
+            unsafe_allow_html=True,
+        )
+    for message in history:
+        avatar = str(user["username"])[0].upper() if message["role"] == "user" else ""
+        st.markdown(
+            _chat_bubble(message["role"], message["content"], message.get("error", False), avatar),
+            unsafe_allow_html=True,
+        )
+
+    # Suggested question chips.
+    st.markdown('<div class="chat-chips-label">SUGGESTED QUESTIONS</div>', unsafe_allow_html=True)
+    chip_cols = st.columns(len(SUGGESTED_QUESTIONS))
+    for col, (label, question) in zip(chip_cols, SUGGESTED_QUESTIONS):
+        with col:
+            if st.button(f"✦  {label}", key=f"chat_chip_{label}", use_container_width=True):
+                _respond(uid, question)
+                st.rerun()
+
+    # Chat input pinned at the bottom of the page.
+    question = st.chat_input("Ask about your inventory — e.g. Which products are low in stock?")
+    if question:
+        _respond(uid, question)
+        st.rerun()

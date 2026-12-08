@@ -5,4 +5,7 @@ venv/
 .pytest_cache/
 .streamlit/secrets.toml
 inventory.db
+inventory_backup.db
 .env
+.env.local
+*.zip

@@ -3,4 +3,6 @@ pandas>=2.0
 plotly>=5.20
 PyJWT>=2.8
 Werkzeug>=3.0
+openai>=1.40,<4
+python-dotenv>=1.0
 pytest>=8.0
